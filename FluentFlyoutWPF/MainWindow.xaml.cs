@@ -1,4 +1,4 @@
-// Copyright (c) 2024-2026 The FluentFlyout Authors
+﻿// Copyright (c) 2024-2026 The FluentFlyout Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using FluentFlyout.Classes;
@@ -546,6 +546,9 @@ public partial class MainWindow : MicaWindow
         var focusedSession = GetActiveMediaSession();
         if (focusedSession?.ControlSession == null) return false;
 
+        if (ZcympBridgeService.IsZcympSession(focusedSession.Id) && await ZcympBridgeService.Instance.ControlAsync("shuffle"))
+            return true;
+
         // SMTC cannot set shuffle for other apps' sessions — route YouTube Music
         // through its API Server plugin instead
         if (SettingsManager.Current.YtmBridgeEnabled && IsYtmSession(focusedSession))
@@ -573,6 +576,13 @@ public partial class MainWindow : MicaWindow
     {
         var focusedSession = GetActiveMediaSession();
         if (focusedSession?.ControlSession == null) return false;
+
+        if (ZcympBridgeService.IsZcympSession(focusedSession.Id) && await ZcympBridgeService.Instance.ControlAsync("repeat"))
+        {
+            await Task.Delay(300);
+            await ZcympBridgeService.Instance.GetSongAsync();
+            return true;
+        }
 
         if (SettingsManager.Current.YtmBridgeEnabled && IsYtmSession(focusedSession))
         {
@@ -643,6 +653,7 @@ public partial class MainWindow : MicaWindow
             }
 
             bool ytm = SettingsManager.Current.YtmBridgeEnabled && IsYtmSession(session);
+            bool zc = ZcympBridgeService.IsZcympSession(session.Id) && ZcympBridgeService.Instance.Repeat.HasValue;
             int? repeatMode = info.AutoRepeatMode switch
             {
                 global::Windows.Media.MediaPlaybackAutoRepeatMode.List => 1,
@@ -666,9 +677,9 @@ public partial class MainWindow : MicaWindow
             {
                 tw.Widget.UpdateShuffleRepeat(
                     ytm ? _ytmShuffleState : info.IsShuffleActive,
-                    ytm ? _ytmRepeatState : repeatMode,
-                    ytm ? true : null,
-                    ytm ? true : null);
+                    ytm ? _ytmRepeatState : (ZcympBridgeService.IsZcympSession(session.Id) && ZcympBridgeService.Instance.Repeat.HasValue ? ZcympBridgeService.Instance.Repeat : repeatMode),
+                    ytm || zc ? true : null,
+                    ytm || zc ? true : null);
                 tw.Widget.UpdateTimeText(time);
                 tw.Widget.SetTimeline(pos, timeline.LastUpdatedTime.DateTime, isPlaying, timeline.EndTime);
             }
@@ -1236,7 +1247,7 @@ public partial class MainWindow : MicaWindow
             }
 
             var playbackInfo = activeSession.ControlSession.GetPlaybackInfo();
-            var thumbnail = BitmapHelper.GetThumbnail(songInfo.Thumbnail);
+            var thumbnail = BitmapHelper.GetThumbnail(songInfo.Thumbnail ?? ZcympBridgeService.Instance.FallbackThumbnail(songInfo.Title));
             BitmapHelper.GetDominantColors(1);
             foreach (var tw in GetTaskbarWindowsSnapshot())
             {
@@ -1329,7 +1340,7 @@ public partial class MainWindow : MicaWindow
             var tbSongInfo = TryGetMediaProperties(focusedSession.ControlSession);
             if (tbSongInfo != null)
             {
-                var tbThumbnail = BitmapHelper.GetThumbnail(tbSongInfo.Thumbnail);
+                var tbThumbnail = BitmapHelper.GetThumbnail(tbSongInfo.Thumbnail ?? ZcympBridgeService.Instance.FallbackThumbnail(tbSongInfo.Title));
                 BitmapHelper.GetDominantColors(1);
                 tbPlayback = focusedSession.ControlSession.GetPlaybackInfo();
 
@@ -1418,7 +1429,7 @@ public partial class MainWindow : MicaWindow
         previousMediaProperty = check;
         previousMediaPropertyThumbnail = checkThumbnail;
 
-        var thumbnail = BitmapHelper.GetThumbnail(songInfo.Thumbnail);
+        var thumbnail = BitmapHelper.GetThumbnail(songInfo.Thumbnail ?? ZcympBridgeService.Instance.FallbackThumbnail(songInfo.Title));
         BitmapHelper.GetDominantColors(1);
 
         foreach (var tw in GetTaskbarWindowsSnapshot())
@@ -1882,7 +1893,9 @@ public partial class MainWindow : MicaWindow
             try
             {
                 var mediaProperties = controlSession.GetPlaybackInfo();
-                bool ytmActive = SettingsManager.Current.YtmBridgeEnabled && IsYtmSession(mediaSession);
+                bool zcympCtl = ZcympBridgeService.IsZcympSession(mediaSession.Id) && ZcympBridgeService.Instance.Repeat.HasValue;
+                bool ytmActive = (SettingsManager.Current.YtmBridgeEnabled && IsYtmSession(mediaSession)) || zcympCtl;
+                int? extRepeat = zcympCtl ? ZcympBridgeService.Instance.Repeat : _ytmRepeatState;
                 if (mediaProperties != null)
                 {
                     if (mediaProperties.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
@@ -1927,10 +1940,10 @@ public partial class MainWindow : MicaWindow
                         ControlRepeat.Visibility = Visibility.Visible;
                         ControlRepeat.IsEnabled = mediaProperties.Controls.IsRepeatEnabled || ytmActive;
                         ControlRepeat.Opacity = ControlRepeat.IsEnabled ? 1 : 0.35;
-                        if (ytmActive && _ytmRepeatState.HasValue)
+                        if (ytmActive && extRepeat.HasValue)
                         {
                             // YT Music doesn't report repeat over SMTC — show the bridge state
-                            (SymbolRepeat.Symbol, SymbolRepeat.Opacity) = _ytmRepeatState.Value switch
+                            (SymbolRepeat.Symbol, SymbolRepeat.Opacity) = extRepeat.Value switch
                             {
                                 1 => (Wpf.Ui.Controls.SymbolRegular.ArrowRepeatAll24, 1.0),
                                 2 => (Wpf.Ui.Controls.SymbolRegular.ArrowRepeat124, 1.0),
@@ -1960,7 +1973,7 @@ public partial class MainWindow : MicaWindow
                         ControlShuffle.Visibility = Visibility.Visible;
                         ControlShuffle.IsEnabled = mediaProperties.Controls.IsShuffleEnabled || ytmActive;
                         ControlShuffle.Opacity = ControlShuffle.IsEnabled ? 1 : 0.35;
-                        if (ytmActive && _ytmShuffleState.HasValue)
+                        if (ytmActive && !zcympCtl && _ytmShuffleState.HasValue)
                         {
                             // YT Music doesn't report shuffle over SMTC — show the bridge state
                             SymbolShuffle.Symbol = _ytmShuffleState.Value
@@ -2023,7 +2036,7 @@ public partial class MainWindow : MicaWindow
 
                 SongTitle.Text = songInfo.Title;
                 SongArtist.Text = songInfo.Artist;
-                var image = BitmapHelper.GetThumbnail(songInfo.Thumbnail);
+                var image = BitmapHelper.GetThumbnail(songInfo.Thumbnail ?? ZcympBridgeService.Instance.FallbackThumbnail(songInfo.Title));
                 SongImage.ImageSource = image;
 
                 // extract dominant colors after loading the current thumbnail, then color play/pause button
@@ -2241,7 +2254,7 @@ public partial class MainWindow : MicaWindow
             if (activeSession?.ControlSession == null) return;
 
             // YTM's repeat state isn't reflected over SMTC — route through the API bridge
-            if (SettingsManager.Current.YtmBridgeEnabled && IsYtmSession(activeSession))
+            if ((SettingsManager.Current.YtmBridgeEnabled && IsYtmSession(activeSession)) || ZcympBridgeService.IsZcympSession(activeSession.Id))
             {
                 await TryCycleRepeatAsync();
                 return;
@@ -2284,7 +2297,7 @@ public partial class MainWindow : MicaWindow
             if (activeSession?.ControlSession == null) return;
 
             // YTM's shuffle state isn't reflected over SMTC — skip optimistic icon swap
-            if (SettingsManager.Current.YtmBridgeEnabled && IsYtmSession(activeSession))
+            if ((SettingsManager.Current.YtmBridgeEnabled && IsYtmSession(activeSession)) || ZcympBridgeService.IsZcympSession(activeSession.Id))
             {
                 await TryToggleShuffleAsync();
                 return;

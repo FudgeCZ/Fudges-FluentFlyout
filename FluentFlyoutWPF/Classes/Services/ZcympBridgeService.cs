@@ -24,6 +24,38 @@ public sealed class ZcympBridgeService
     /// <summary>Last known server reachability (null = never tried).</summary>
     public bool? Reachability { get; private set; }
 
+    /// <summary>Latest cover URL / title / repeat mode seen in the server JSON.</summary>
+    public string? LastCover { get; private set; }
+    public string LastTitle { get; private set; } = "";
+    /// <summary>0 off, 1 all, 2 one; null when the (patched) server does not report it.</summary>
+    public int? Repeat { get; private set; }
+
+    /// <summary>Cover as an SMTC-style stream reference when SMTC itself has none.</summary>
+    public global::Windows.Storage.Streams.IRandomAccessStreamReference? FallbackThumbnail(string? title)
+    {
+        if (string.IsNullOrEmpty(LastCover) || !Uri.TryCreate(LastCover, UriKind.Absolute, out var u)) return null;
+        if (string.IsNullOrEmpty(title) || string.IsNullOrEmpty(LastTitle) ||
+            !(LastTitle.Contains(title, StringComparison.OrdinalIgnoreCase) || title.Contains(LastTitle, StringComparison.OrdinalIgnoreCase))) return null;
+        return global::Windows.Storage.Streams.RandomAccessStreamReference.CreateFromUri(u);
+    }
+
+    /// <summary>Sends a command to ZCYMP's patched now-playing server (see zcymp-addon). False when unsupported.</summary>
+    public async Task<bool> ControlAsync(string cmd)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, Url + "control/" + cmd);
+            req.Headers.Add("X-Zcymp-Control", "1");
+            using var resp = await _http.SendAsync(req).ConfigureAwait(false);
+            return resp.IsSuccessStatusCode;
+        }
+        catch (Exception ex)
+        {
+            Logger.Debug(ex, "ZCYMP control {0} failed", cmd);
+            return false;
+        }
+    }
+
     /// <summary>True when the SMTC session belongs to ZCYMP.</summary>
     public static bool IsZcympSession(string? sessionId)
     {
@@ -49,6 +81,10 @@ public sealed class ZcympBridgeService
             string title = r.TryGetProperty("title", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() ?? "" : "";
             string artist = r.TryGetProperty("artist", out var a) && a.ValueKind == JsonValueKind.String ? a.GetString() ?? "" : "";
             bool playing = r.TryGetProperty("playing", out var p) && p.ValueKind == JsonValueKind.True;
+            LastTitle = title;
+            LastCover = r.TryGetProperty("cover", out var cv) && cv.ValueKind == JsonValueKind.String ? cv.GetString() : null;
+            Repeat = r.TryGetProperty("repeat", out var rp) && rp.ValueKind == JsonValueKind.String
+                ? rp.GetString() switch { "all" => 1, "one" => 2, "off" => 0, _ => null } : null;
             return new YtmBridgeService.BridgeSong(id, title, artist, !playing);
         }
         catch (Exception ex)

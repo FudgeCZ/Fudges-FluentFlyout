@@ -59,8 +59,37 @@ public sealed class ZcympBridgeService
         }
     }
 
+    private DateTime _lastEnsure = DateTime.MinValue;
+
+    /// <summary>
+    /// ZCYMP keeps its settings in %APPDATA%\zcymp\data\app.ron (survives updates).
+    /// While ZCYMP is NOT running (it would overwrite the file on exit), flip
+    /// "np_http" to "1" so the now-playing server is on at its next start.
+    /// </summary>
+    private void EnsureServerEnabled()
+    {
+        if ((DateTime.UtcNow - _lastEnsure).TotalMinutes < 1) return;
+        _lastEnsure = DateTime.UtcNow;
+        try
+        {
+            if (System.Diagnostics.Process.GetProcessesByName("zcymp").Length > 0) return;
+            string path = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "zcymp", "data", "app.ron");
+            if (!System.IO.File.Exists(path)) return;
+            string text = System.IO.File.ReadAllText(path);
+            var rx = new System.Text.RegularExpressions.Regex("(\"np_http\"\\s*:\\s*\")0(\")");
+            if (!rx.IsMatch(text)) return;
+            System.IO.File.WriteAllText(path, rx.Replace(text, "${1}1${2}"));
+            Logger.Info("Enabled ZCYMP now-playing server in app.ron");
+        }
+        catch (Exception ex)
+        {
+            Logger.Debug(ex, "Could not enable ZCYMP now-playing server");
+        }
+    }
+
     private void Down()
     {
+        EnsureServerEnabled();
         Reachability = false;
         _downUntil = DateTime.UtcNow.AddSeconds(10);
     }

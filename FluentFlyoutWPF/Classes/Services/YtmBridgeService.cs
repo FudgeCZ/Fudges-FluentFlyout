@@ -213,7 +213,8 @@ public sealed class YtmBridgeService
     public async Task<BridgeSong?> GetSongAsync()
     {
         var json = await GetJsonAsync("/api/v1/song");
-        if (!json.HasValue) return null;
+        // Pear/th-ch not running: fall back to ZCYMP's stock now-playing server
+        if (!json.HasValue) return await ZcympBridgeService.Instance.GetSongAsync();
         try
         {
             if (json.Value.ValueKind != JsonValueKind.Object) return null;

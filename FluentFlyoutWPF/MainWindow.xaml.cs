@@ -766,7 +766,7 @@ public partial class MainWindow : MicaWindow
             // after an audible resume. The desktop app's own API server reports instantly,
             // so for YT Music sessions it wins the playing flag — but only while it is
             // actually playing the same track the session reports.
-            if (SettingsManager.Current.YtmBridgeEnabled && IsYtmSession(session))
+            if ((SettingsManager.Current.YtmBridgeEnabled && IsYtmSession(session)) || ZcympBridgeService.IsZcympSession(session.Id))
             {
                 var bridge = await GetBridgeSongCachedAsync();
                 if (_isCleaningUp) return;
